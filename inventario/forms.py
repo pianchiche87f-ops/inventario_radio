@@ -4,6 +4,7 @@ from .models import Radio, MovimientoKardex
 
 
 class RadioForm(forms.ModelForm):
+
     class Meta:
         model = Radio
 
@@ -33,7 +34,6 @@ class RadioForm(forms.ModelForm):
             }),
             "modelo": forms.TextInput(attrs={
                 "class": "form-control",
-                "placeholder": "Modelo del radio",
             }),
             "estado": forms.Select(attrs={
                 "class": "form-select",
@@ -52,6 +52,15 @@ class RadioForm(forms.ModelForm):
                 "placeholder": "Observaciones adicionales (opcional)",
             }),
         }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+
+        self.fields["estado"].choices = [
+            (Radio.Estado.DISPONIBLE, "Disponible"),
+            (Radio.Estado.ASIGNADO, "Asignado"),
+            (Radio.Estado.BAJA, "Dado de baja"),
+        ]
 
 
 class ConstatacionForm(forms.Form):

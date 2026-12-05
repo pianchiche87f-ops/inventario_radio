@@ -82,65 +82,77 @@
 
             </div>
 
+ 
             <nav class="nav flex-column gap-2">
 
+                <!-- PANEL PRINCIPAL -->
                 <a href="{% url 'dashboard' %}"
-                   class="nav-link {% if request.resolver_match.url_name == 'dashboard' %}active bg-primary{% endif %} text-white rounded">
-                    ▦ Dashboard
+                class="nav-link {% if request.resolver_match.url_name == 'dashboard' %}active bg-primary{% endif %} text-white rounded">
+                    <i class="bi bi-speedometer2 me-2"></i>
+                    Dashboard
                 </a>
 
-                <div class="text-uppercase text-white-50 small fw-bold mt-3">
-                    Gestión
+                <div class="text-uppercase text-white-50 small fw-bold mt-3 mb-1">
+                    Gestión de equipos
                 </div>
 
+                <!-- INVENTARIO -->
                 <a href="{% url 'lista_radios' %}"
-                   class="nav-link {% if request.resolver_match.url_name == 'lista_radios' or request.resolver_match.url_name == 'registrar_radio' or request.resolver_match.url_name == 'detalle_radio' %}active bg-primary{% endif %} text-white rounded">
-                    ▣ Inventarios
+                class="nav-link {% if request.resolver_match.url_name == 'lista_radios' or request.resolver_match.url_name == 'registrar_radio' or request.resolver_match.url_name == 'detalle_radio' or request.resolver_match.url_name == 'generador_qr' %}active bg-primary{% endif %} text-white rounded">
+                    <i class="bi bi-collection me-2"></i>
+                    Inventario
                 </a>
 
-                <a href="{% url 'trazabilidad' %}"
-                   class="nav-link {% if request.resolver_match.url_name == 'trazabilidad' %}active bg-primary{% endif %} text-white rounded">
-                    ↔ Trazabilidad
-                </a>
-
-                <a href="{% url 'mantenimiento' %}"
-                 class="nav-link {% if request.resolver_match.url_name == 'mantenimiento' %}active bg-primary{% endif %} text-white rounded">
-                    ⚙ Mantenimiento
-                </a>
-
-
-                <a href="{% url 'lista_ordenes' %}"
-                class="nav-link {% if request.resolver_match.url_name == 'lista_ordenes' or request.resolver_match.url_name == 'iniciar_orden' or request.resolver_match.url_name == 'cerrar_orden' %}active bg-primary{% endif %} text-white rounded">
-                    ▤ Órdenes de trabajo
-                </a>
-
-
+                <!-- CONSTATACIÓN FÍSICA -->
                 <a href="{% url 'lista_constataciones' %}"
-                class="nav-link {% if request.resolver_match.url_name == 'lista_constataciones' %}active bg-primary{% endif %} text-white rounded">
-                    ✓ Constatación física
+                class="nav-link {% if request.resolver_match.url_name == 'lista_constataciones' or request.resolver_match.url_name == 'ingresar_constatacion' or request.resolver_match.url_name == 'registrar_constatacion' %}active bg-primary{% endif %} text-white rounded">
+                    <i class="bi bi-clipboard-check me-2"></i>
+                    Constatación física
                 </a>
 
+                <!-- TRAZABILIDAD -->
+                <a href="{% url 'trazabilidad' %}"
+                class="nav-link {% if request.resolver_match.url_name == 'trazabilidad' or request.resolver_match.url_name == 'iniciar_orden' or request.resolver_match.url_name == 'cerrar_orden' or request.resolver_match.url_name == 'exportar_trazabilidad_excel' or request.resolver_match.url_name == 'exportar_trazabilidad_csv' %}active bg-primary{% endif %} text-white rounded">
+                    <i class="bi bi-arrow-left-right me-2"></i>
+                    Trazabilidad
+                </a>
 
+                <!-- MANTENIMIENTO -->
+                <a href="{% url 'mantenimiento' %}"
+                class="nav-link {% if request.resolver_match.url_name == 'mantenimiento' or request.resolver_match.url_name == 'finalizar_mantenimiento' or request.resolver_match.url_name == 'anular_mantenimiento' %}active bg-primary{% endif %} text-white rounded">
+                    <i class="bi bi-tools me-2"></i>
+                    Mantenimiento
+                </a>
 
+                <!-- ÓRDENES DE TRABAJO -->
+                <a href="{% url 'lista_ordenes' %}"
+                class="nav-link {% if request.resolver_match.url_name == 'lista_ordenes' or request.resolver_match.url_name == 'seleccionar_radio_orden' or request.resolver_match.url_name == 'iniciar_orden' or request.resolver_match.url_name == 'cerrar_orden' %}active bg-primary{% endif %} text-white rounded">
+                    <i class="bi bi-clipboard-data me-2"></i>
+                    Órdenes de trabajo
+                </a>
+
+                <!-- SALIDAS A TERCEROS -->
                 <a href="{% url 'lista_salidas_terceros' %}"
                 class="nav-link {% if request.resolver_match.url_name == 'lista_salidas_terceros' or request.resolver_match.url_name == 'registrar_salida_terceros' or request.resolver_match.url_name == 'devolver_salida_terceros' %}active bg-primary{% endif %} text-white rounded">
-                    ↗ Salidas a terceros
+                    <i class="bi bi-box-arrow-up-right me-2"></i>
+                    Salidas a terceros
                 </a>
 
-
-                <div class="text-uppercase text-white-50 small fw-bold mt-3">
+                <div class="text-uppercase text-white-50 small fw-bold mt-3 mb-1">
                     Cuenta
                 </div>
 
+                <!-- CERRAR SESIÓN -->
                 <form method="post" action="{% url 'logout' %}">
                     {% csrf_token %}
-                    <button type="submit"
-                            class="btn btn-outline-light w-100 text-start">
-                        ↪ Cerrar sesión
+                    <button type="submit" class="btn btn-outline-light w-100 text-start">
+                        <i class="bi bi-box-arrow-left me-2"></i>
+                        Cerrar sesión
                     </button>
                 </form>
 
             </nav>
+
         </aside>
 
         <!-- Área de trabajo: cambia según el módulo -->

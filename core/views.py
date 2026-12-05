@@ -1,10 +1,11 @@
 import csv
 from datetime import timedelta
+from uuid import UUID
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
-from django.db.models import Q, OuterRef, Subquery
+from django.db.models import Count, OuterRef, Q, Subquery
 from django.http import HttpResponse
 from django.shortcuts import render, redirect, get_object_or_404
 from django.utils import timezone
@@ -20,75 +21,190 @@ from inventario.qr import generar_qr_radio
 from .forms import OrdenTrabajoForm, MantenimientoForm, SalidaTercerosForm
 from .models import OrdenTrabajo, Mantenimiento, SalidaTerceros
 
+# ---------------------------------------------------------------------------
+# Constantes y funciones auxiliares
+# ---------------------------------------------------------------------------
+
+CAMPOS_BUSQUEDA_LISTA = ("codigo_interno", "marca", "numero_serie")
+CAMPOS_BUSQUEDA_ORDEN = ("codigo_interno", "numero_serie", "marca", "modelo")
+
+ESTADOS_SIN_MANTENIMIENTO = (
+    Radio.Estado.BAJA,
+    Radio.Estado.EN_TERCEROS,
+    Radio.Estado.MANTENIMIENTO,
+)
+
+
+def _parse_fecha(texto):
+    """Convierte 'AAAA-MM-DD' en fecha. Devuelve None si está vacío o es inválido."""
+    if not texto:
+        return None
+    try:
+        return parse_date(texto)
+    except ValueError:
+        return None
+
+
+def _buscar_radios(buscar, campos):
+    """Lista de radios ordenada, filtrada por el texto en los campos indicados."""
+    radios = Radio.objects.all().order_by("codigo_interno")
+
+    if buscar:
+        filtro = Q()
+        for campo in campos:
+            filtro |= Q(**{f"{campo}__icontains": buscar})
+        radios = radios.filter(filtro)
+
+    return radios
+
+
+def _radio_tiene_orden_activa(radio):
+    return OrdenTrabajo.objects.filter(
+        radio=radio,
+        estado=OrdenTrabajo.ESTADO_INICIADA,
+    ).exists()
+
+
+def _estilizar_encabezado(hoja, fila):
+    """Aplica el estilo (negrita, texto blanco, fondo azul) a una fila de Excel."""
+    for celda in hoja[fila]:
+        celda.font = Font(bold=True, color="FFFFFF")
+        celda.fill = PatternFill(
+            start_color="1F4E78",
+            end_color="1F4E78",
+            fill_type="solid",
+        )
+
+
+def _ajustar_columnas(hoja, anchos):
+    for letra, ancho in anchos.items():
+        hoja.column_dimensions[letra].width = ancho
+
+
+def _respuesta_excel(nombre_archivo):
+    respuesta = HttpResponse(
+        content_type=(
+            "application/vnd.openxmlformats-officedocument." "spreadsheetml.sheet"
+        )
+    )
+    respuesta["Content-Disposition"] = f'attachment; filename="{nombre_archivo}"'
+    return respuesta
+
+
+def _consultar_trazabilidad(busqueda, tipo, fecha_desde, fecha_hasta):
+    """
+    Lógica única de búsqueda y filtros de trazabilidad.
+    La usan la pantalla y las exportaciones CSV/Excel.
+    Devuelve (radio, movimientos, error).
+    """
+    vacio = MovimientoKardex.objects.none()
+
+    if not busqueda:
+        return None, vacio, None
+
+    radio = Radio.objects.filter(
+        Q(codigo_interno__iexact=busqueda) | Q(numero_serie__iexact=busqueda)
+    ).first()
+
+    if radio is None:
+        return (
+            None,
+            vacio,
+            (
+                f"No se encontró ningún radio con el código "
+                f"o número de serie {busqueda}."
+            ),
+        )
+
+    inicio = _parse_fecha(fecha_desde)
+    fin = _parse_fecha(fecha_hasta)
+
+    if fecha_desde and inicio is None:
+        return radio, vacio, "La fecha inicial no es válida."
+
+    if fecha_hasta and fin is None:
+        return radio, vacio, "La fecha final no es válida."
+
+    if inicio and fin and inicio > fin:
+        return (
+            radio,
+            vacio,
+            ("La fecha inicial no puede ser posterior a la fecha final."),
+        )
+
+    movimientos = radio.movimientos_kardex.select_related("registrado_por").order_by(
+        "-fecha"
+    )
+
+    if tipo and tipo in dict(MovimientoKardex.Tipo.choices):
+        movimientos = movimientos.filter(tipo=tipo)
+
+    if inicio:
+        movimientos = movimientos.filter(fecha__date__gte=inicio)
+
+    if fin:
+        movimientos = movimientos.filter(fecha__date__lte=fin)
+
+    return radio, movimientos, None
 
 
 @login_required(login_url="login")
 def dashboard(request):
-    total_radios = Radio.objects.count()
+    # Una sola consulta agrupada en lugar de seis conteos separados.
+    conteos = dict(
+        Radio.objects.order_by().values_list("estado").annotate(cantidad=Count("pk"))
+    )
 
-    radios_disponibles = Radio.objects.filter(
-        estado=Radio.Estado.DISPONIBLE
-    ).count()
-
-    radios_asignados = Radio.objects.filter(
-        estado=Radio.Estado.ASIGNADO
-    ).count()
-
-    radios_mantenimiento = Radio.objects.filter(
-        estado=Radio.Estado.MANTENIMIENTO
-    ).count()
-
-    radios_en_terceros = Radio.objects.filter(
-        estado=Radio.Estado.EN_TERCEROS
-    ).count()
-
-    radios_dados_de_baja = Radio.objects.filter(
-        estado=Radio.Estado.BAJA
-    ).count()
+    total_radios = sum(conteos.values())
+    radios_disponibles = conteos.get(Radio.Estado.DISPONIBLE, 0)
+    radios_asignados = conteos.get(Radio.Estado.ASIGNADO, 0)
+    radios_mantenimiento = conteos.get(Radio.Estado.MANTENIMIENTO, 0)
+    radios_en_terceros = conteos.get(Radio.Estado.EN_TERCEROS, 0)
+    radios_dados_de_baja = conteos.get(Radio.Estado.BAJA, 0)
+    print("CONTEOS:", conteos)
+    print("ESTADO BAJA:", Radio.Estado.BAJA)
+    print("TOTAL BAJAS:", radios_dados_de_baja)
 
     # Datos para el gráfico circular del inventario.
     estado_inventario = [
         {
             "nombre": "Operativos",
             "cantidad": radios_disponibles,
-            "color": "#18a999",
+            "color": "#006400",
         },
         {
             "nombre": "Asignados",
             "cantidad": radios_asignados,
-            "color": "#f0ad4e",
+            "color": "#4A70E2",
         },
         {
             "nombre": "En mantenimiento",
             "cantidad": radios_mantenimiento,
-            "color": "#e76f6f",
+            "color": "#D4AF37",
         },
         {
             "nombre": "En terceros",
             "cantidad": radios_en_terceros,
-            "color": "#6f42c1",
+            "color": "#7d59c2",
         },
         {
             "nombre": "Baja",
             "cantidad": radios_dados_de_baja,
-            "color": "#98a6b8",
+            "color": "#dc3545",
         },
     ]
 
     # Últimos movimientos registrados.
-    ultimos_movimientos = (
-        MovimientoKardex.objects
-        .select_related("radio", "registrado_por")
-        .order_by("-fecha")[:5]
-    )
+    ultimos_movimientos = MovimientoKardex.objects.select_related(
+        "radio", "registrado_por"
+    ).order_by("-fecha")[:5]
 
     # Últimas constataciones físicas registradas.
     ultimas_constataciones = (
-    MovimientoKardex.objects
-    .filter(tipo=MovimientoKardex.Tipo.CONSTATACION)
-    .select_related("radio", "registrado_por")
-    .order_by("-fecha")[:5]
-)
+        MovimientoKardex.objects.filter(tipo=MovimientoKardex.Tipo.CONSTATACION)
+        .select_related("radio", "registrado_por")
+        .order_by("-fecha")[:5]
+    )
 
     # Equipos que están bajo custodia de terceros.
     equipos_en_terceros = Radio.objects.filter(
@@ -96,7 +212,7 @@ def dashboard(request):
     ).order_by("codigo_interno")
 
     # Total de equipos pendientes de devolución.
-    total_retornos_pendientes = equipos_en_terceros.count()
+    total_retornos_pendientes = radios_en_terceros
 
     # Radios en terceros cuya fecha prevista de devolución ya venció.
     equipos_retorno_vencido = Radio.objects.filter(
@@ -127,6 +243,7 @@ def dashboard(request):
 
     return render(request, "core/dashboard.html", contexto)
 
+
 @login_required(login_url="login")
 def exportar_inventario_excel(request):
 
@@ -138,10 +255,9 @@ def exportar_inventario_excel(request):
 
     hoja.append(["INVENTARIO GENERAL DE RADIOS"])
     hoja.append(["Total de equipos registrados", radios.count()])
-    hoja.append([
-        "Fecha de generación",
-        timezone.localtime().strftime("%d/%m/%Y %H:%M")
-    ])
+    hoja.append(
+        ["Fecha de generación", timezone.localtime().strftime("%d/%m/%Y %H:%M")]
+    )
     hoja.append([])
 
     encabezados = [
@@ -157,28 +273,25 @@ def exportar_inventario_excel(request):
 
     hoja.append(encabezados)
 
-    for celda in hoja[5]:
-        celda.font = Font(bold=True, color="FFFFFF")
-        celda.fill = PatternFill(
-            start_color="1F4E78",
-            end_color="1F4E78",
-            fill_type="solid",
-        )
+    _estilizar_encabezado(hoja, 5)
 
     for radio in radios:
-        hoja.append([
-            radio.codigo_interno or "",
-            radio.numero_serie or "",
-            radio.marca or "",
-            radio.modelo or "",
-            radio.get_estado_display(),
-            radio.ubicacion or "",
-            radio.responsable or "",
-            (
-                timezone.localtime(radio.fecha_registro).strftime("%d/%m/%Y %H:%M")
-                if radio.fecha_registro else ""
-            ),
-        ])
+        hoja.append(
+            [
+                radio.codigo_interno or "",
+                radio.numero_serie or "",
+                radio.marca or "",
+                radio.modelo or "",
+                radio.get_estado_display(),
+                radio.ubicacion or "",
+                radio.responsable or "",
+                (
+                    timezone.localtime(radio.fecha_registro).strftime("%d/%m/%Y %H:%M")
+                    if radio.fecha_registro
+                    else ""
+                ),
+            ]
+        )
 
     anchos = {
         "A": 20,
@@ -191,39 +304,22 @@ def exportar_inventario_excel(request):
         "H": 25,
     }
 
-    for columna, ancho in anchos.items():
-        hoja.column_dimensions[columna].width = ancho
+    _ajustar_columnas(hoja, anchos)
 
     hoja.freeze_panes = "A6"
     hoja.auto_filter.ref = f"A5:H{hoja.max_row}"
 
-    respuesta = HttpResponse(
-        content_type=(
-            "application/vnd.openxmlformats-officedocument."
-            "spreadsheetml.sheet"
-        )
-    )
-
-    respuesta["Content-Disposition"] = (
-        'attachment; filename="inventario_general_radios.xlsx"'
-    )
+    respuesta = _respuesta_excel("inventario_general_radios.xlsx")
 
     libro.save(respuesta)
 
     return respuesta
 
+
 @login_required(login_url="login")
 def lista_radios(request):
-    radios = Radio.objects.all().order_by("codigo_interno")
-
     buscar = request.GET.get("buscar", "").strip()
-
-    if buscar:
-        radios = radios.filter(
-            Q(codigo_interno__icontains=buscar)
-            | Q(marca__icontains=buscar)
-            | Q(numero_serie__icontains=buscar)
-        )
+    radios = _buscar_radios(buscar, CAMPOS_BUSQUEDA_LISTA)
 
     return render(
         request,
@@ -248,12 +344,9 @@ def registrar_radio(request):
                 radio.imagen_qr = generar_qr_radio(radio, request)
                 radio.save(update_fields=["imagen_qr"])
 
-            messages.success(
-                request,
-                "Radio registrado correctamente."
-            )
+            messages.success(request, "Radio registrado correctamente.")
 
-            return redirect("lista_constataciones")
+            return redirect("lista_radios")
 
     else:
         formulario = RadioForm()
@@ -272,33 +365,23 @@ def ingresar_constatacion(request):
     error = None
 
     if request.method == "POST":
-        identificador = request.POST.get(
-            "identificador", ""
-        ).strip()
+        identificador = request.POST.get("identificador", "").strip()
 
         if not identificador:
             error = "Ingresa el código interno o escanea el QR."
 
         else:
             # Primero buscar por código interno.
-            radio = Radio.objects.filter(
-                codigo_interno__iexact=identificador
-            ).first()
+            radio = Radio.objects.filter(codigo_interno__iexact=identificador).first()
 
             # Si no existe, intentar identificarlo mediante UUID.
             if radio is None:
-                from uuid import UUID
-
-                identificador_qr = (
-                    identificador.rstrip("/").split("/")[-1]
-                )
+                identificador_qr = identificador.rstrip("/").split("/")[-1]
 
                 try:
                     uuid_validado = UUID(identificador_qr)
 
-                    radio = Radio.objects.filter(
-                        identificador_qr=uuid_validado
-                    ).first()
+                    radio = Radio.objects.filter(identificador_qr=uuid_validado).first()
 
                 except ValueError:
                     radio = None
@@ -324,6 +407,7 @@ def ingresar_constatacion(request):
         },
     )
 
+
 @login_required(login_url="login")
 def detalle_radio(request, identificador_qr):
     radio = get_object_or_404(
@@ -331,11 +415,7 @@ def detalle_radio(request, identificador_qr):
         identificador_qr=identificador_qr,
     )
 
-    movimientos = (
-        radio.movimientos_kardex
-        .select_related("registrado_por")
-        .all()
-    )
+    movimientos = radio.movimientos_kardex.select_related("registrado_por")
 
     return render(
         request,
@@ -346,23 +426,20 @@ def detalle_radio(request, identificador_qr):
         },
     )
 
+
 @login_required(login_url="login")
 def generador_qr(request):
     radio = None
     error = None
 
     if request.method == "POST":
-        codigo_interno = request.POST.get(
-            "codigo_interno", ""
-        ).strip()
+        codigo_interno = request.POST.get("codigo_interno", "").strip()
 
         if not codigo_interno:
             error = "Introduce el código interno del radio."
         else:
             try:
-                radio = Radio.objects.get(
-                    codigo_interno__iexact=codigo_interno
-                )
+                radio = Radio.objects.get(codigo_interno__iexact=codigo_interno)
 
                 if not radio.imagen_qr:
                     imagen_qr = generar_qr_radio(
@@ -378,8 +455,7 @@ def generador_qr(request):
 
             except Radio.DoesNotExist:
                 error = (
-                    f"No se encontró ningún radio con el "
-                    f"código {codigo_interno}."
+                    f"No se encontró ningún radio con el " f"código {codigo_interno}."
                 )
 
     return render(
@@ -392,8 +468,6 @@ def generador_qr(request):
     )
 
 
-
-
 @login_required(login_url="login")
 def trazabilidad(request):
     busqueda = request.GET.get("buscar", "").strip()
@@ -401,68 +475,9 @@ def trazabilidad(request):
     fecha_desde = request.GET.get("fecha_desde", "").strip()
     fecha_hasta = request.GET.get("fecha_hasta", "").strip()
 
-    radio = None
-    movimientos = MovimientoKardex.objects.none()
-    error = None
-
-    if busqueda:
-        radio = Radio.objects.filter(
-            Q(codigo_interno__iexact=busqueda) |
-            Q(numero_serie__iexact=busqueda)
-        ).first()
-
-        if radio:
-            movimientos = (
-                radio.movimientos_kardex
-                .select_related("registrado_por")
-                .order_by("-fecha")
-            )
-
-            # Filtrar por tipo de movimiento.
-            tipos_validos = dict(MovimientoKardex.Tipo.choices)
-
-            if tipo and tipo in tipos_validos:
-                movimientos = movimientos.filter(tipo=tipo)
-
-            # Filtrar por fecha inicial.
-            if fecha_desde:
-                fecha_inicio = parse_date(fecha_desde)
-
-                if fecha_inicio:
-                    movimientos = movimientos.filter(
-                        fecha__date__gte=fecha_inicio
-                    )
-                else:
-                    error = "La fecha inicial no es válida."
-
-            # Filtrar por fecha final.
-            if fecha_hasta:
-                fecha_final = parse_date(fecha_hasta)
-
-                if fecha_final:
-                    movimientos = movimientos.filter(
-                        fecha__date__lte=fecha_final
-                    )
-                else:
-                    error = "La fecha final no es válida."
-
-            # Validar el período seleccionado.
-            if fecha_desde and fecha_hasta:
-                inicio = parse_date(fecha_desde)
-                fin = parse_date(fecha_hasta)
-
-                if inicio and fin and inicio > fin:
-                    error = (
-                        "La fecha inicial no puede ser posterior "
-                        "a la fecha final."
-                    )
-                    movimientos = MovimientoKardex.objects.none()
-
-        else:
-            error = (
-                f"No se encontró ningún radio con el código "
-                f"o número de serie {busqueda}."
-            )
+    radio, movimientos, error = _consultar_trazabilidad(
+        busqueda, tipo, fecha_desde, fecha_hasta
+    )
 
     contexto = {
         "codigo": busqueda,
@@ -497,7 +512,7 @@ def registrar_constatacion(request, identificador_qr):
 
             # Evitar que se registre dos veces la misma constatación
             # del mismo equipo dentro de un intervalo de 30 segundos.
-            fecha_limite = timezone.now() - timezone.timedelta(seconds=30)
+            fecha_limite = timezone.now() - timedelta(seconds=30)
 
             duplicado = MovimientoKardex.objects.filter(
                 radio=radio,
@@ -505,10 +520,7 @@ def registrar_constatacion(request, identificador_qr):
                 ubicacion=ubicacion,
                 responsable=responsable,
                 condicion_fisica=condicion_fisica,
-                descripcion=(
-                    descripcion
-                    or "Constatación física del equipo."
-                ),
+                descripcion=(descripcion or "Constatación física del equipo."),
                 registrado_por=request.user,
                 fecha__gte=fecha_limite,
             ).exists()
@@ -517,7 +529,7 @@ def registrar_constatacion(request, identificador_qr):
                 messages.warning(
                     request,
                     "Esta constatación ya fue registrada recientemente. "
-                    "No se creó un registro duplicado."
+                    "No se creó un registro duplicado.",
                 )
                 return redirect("lista_constataciones")
 
@@ -525,27 +537,19 @@ def registrar_constatacion(request, identificador_qr):
                 radio.ubicacion = ubicacion
                 radio.responsable = responsable
 
-                radio.save(
-                    update_fields=["ubicacion", "responsable"]
-                )
+                radio.save(update_fields=["ubicacion", "responsable"])
 
                 MovimientoKardex.objects.create(
                     radio=radio,
                     tipo=MovimientoKardex.Tipo.CONSTATACION,
-                    descripcion=(
-                        descripcion
-                        or "Constatación física del equipo."
-                    ),
+                    descripcion=(descripcion or "Constatación física del equipo."),
                     ubicacion=ubicacion,
                     responsable=responsable,
                     condicion_fisica=condicion_fisica,
                     registrado_por=request.user,
                 )
 
-            messages.success(
-                request,
-                "Constatación física registrada correctamente."
-            )
+            messages.success(request, "Constatación física registrada correctamente.")
 
             return redirect("lista_constataciones")
 
@@ -566,15 +570,14 @@ def registrar_constatacion(request, identificador_qr):
         },
     )
 
+
 @login_required(login_url="login")
 def lista_constataciones(request):
 
     # Obtener las constataciones registradas.
     constataciones = MovimientoKardex.objects.filter(
         tipo=MovimientoKardex.Tipo.CONSTATACION
-    ).select_related(
-        "radio", "registrado_por"
-    )
+    ).select_related("radio", "registrado_por")
 
     codigo = request.GET.get("codigo", "").strip()
     desde = request.GET.get("desde", "").strip()
@@ -582,31 +585,30 @@ def lista_constataciones(request):
 
     # Aplicar filtros.
     if codigo:
-        constataciones = constataciones.filter(
-            radio__codigo_interno__icontains=codigo
-        )
+        constataciones = constataciones.filter(radio__codigo_interno__icontains=codigo)
 
-    if desde:
-        constataciones = constataciones.filter(
-            fecha__date__gte=desde
-        )
+    fecha_inicio = _parse_fecha(desde)
+    fecha_fin = _parse_fecha(hasta)
 
-    if hasta:
-        constataciones = constataciones.filter(
-            fecha__date__lte=hasta
-        )
+    if desde and fecha_inicio is None:
+        messages.warning(request, "La fecha inicial no es válida y se ignoró.")
+
+    if hasta and fecha_fin is None:
+        messages.warning(request, "La fecha final no es válida y se ignoró.")
+
+    if fecha_inicio:
+        constataciones = constataciones.filter(fecha__date__gte=fecha_inicio)
+
+    if fecha_fin:
+        constataciones = constataciones.filter(fecha__date__lte=fecha_fin)
 
     # Obtener únicamente la última constatación de cada radio.
-    ultima_por_equipo = constataciones.filter(
-        radio_id=OuterRef("radio_id")
-    ).order_by(
+    ultima_por_equipo = constataciones.filter(radio_id=OuterRef("radio_id")).order_by(
         "-fecha", "-id"
     )
 
     constataciones = constataciones.filter(
-        pk__in=Subquery(
-            ultima_por_equipo.values("pk")[:1]
-        )
+        pk__in=Subquery(ultima_por_equipo.values("pk")[:1])
     ).order_by("-fecha", "-id")
 
     # Resumen general del inventario.
@@ -614,22 +616,18 @@ def lista_constataciones(request):
 
     # Contar cada radio una sola vez.
     equipos_constatados = (
-        MovimientoKardex.objects.filter(
-            tipo=MovimientoKardex.Tipo.CONSTATACION
-        )
+        MovimientoKardex.objects.filter(tipo=MovimientoKardex.Tipo.CONSTATACION)
         .values("radio_id")
         .distinct()
         .count()
     )
 
-    equipos_pendientes = max(
-        total_equipos - equipos_constatados,
-        0
-    )
+    equipos_pendientes = max(total_equipos - equipos_constatados, 0)
 
     porcentaje_avance = (
         round((equipos_constatados / total_equipos) * 100, 1)
-        if total_equipos > 0 else 0
+        if total_equipos > 0
+        else 0
     )
 
     return render(
@@ -641,28 +639,18 @@ def lista_constataciones(request):
             "fecha_desde": desde,
             "fecha_hasta": hasta,
             "total_constataciones": constataciones.count(),
-
             "total_equipos": total_equipos,
             "equipos_constatados": equipos_constatados,
             "equipos_pendientes": equipos_pendientes,
             "porcentaje_avance": porcentaje_avance,
-        }
+        },
     )
 
 
 @login_required(login_url="login")
 def seleccionar_radio_orden(request):
     buscar = request.GET.get("buscar", "").strip()
-
-    radios = Radio.objects.all().order_by("codigo_interno")
-
-    if buscar:
-        radios = radios.filter(
-            Q(codigo_interno__icontains=buscar)
-            | Q(numero_serie__icontains=buscar)
-            | Q(marca__icontains=buscar)
-            | Q(modelo__icontains=buscar)
-        )
+    radios = _buscar_radios(buscar, CAMPOS_BUSQUEDA_ORDEN)
 
     contexto = {
         "radios": radios,
@@ -684,12 +672,7 @@ def iniciar_orden(request, identificador_qr):
     )
 
     # Evitar que un radio tenga dos órdenes abiertas.
-    tiene_orden_activa = OrdenTrabajo.objects.filter(
-        radio=radio,
-        estado=OrdenTrabajo.ESTADO_INICIADA,
-    ).exists()
-
-    if tiene_orden_activa:
+    if _radio_tiene_orden_activa(radio):
         messages.warning(
             request,
             f"El radio {radio.codigo_interno} ya tiene una orden de trabajo en proceso. "
@@ -702,9 +685,7 @@ def iniciar_orden(request, identificador_qr):
             initial={
                 "radio": radio,
                 "responsable": radio.responsable,
-                "fecha_inicio": timezone.localtime().strftime(
-                    "%Y-%m-%dT%H:%M"
-                ),
+                "fecha_inicio": timezone.localtime().strftime("%Y-%m-%dT%H:%M"),
             }
         )
 
@@ -729,13 +710,11 @@ def iniciar_orden(request, identificador_qr):
             )
         else:
             with transaction.atomic():
-                # Segunda comprobación antes de guardar.
-                tiene_orden_activa = OrdenTrabajo.objects.filter(
-                    radio=radio,
-                    estado=OrdenTrabajo.ESTADO_INICIADA,
-                ).exists()
+                # Bloquear el radio para que dos usuarios no puedan
+                # crear dos órdenes activas al mismo tiempo.
+                Radio.objects.select_for_update().get(pk=radio.pk)
 
-                if tiene_orden_activa:
+                if _radio_tiene_orden_activa(radio):
                     messages.warning(
                         request,
                         "Este radio ya tiene una orden de trabajo en proceso.",
@@ -798,9 +777,7 @@ def cerrar_orden(request, orden_id):
         with transaction.atomic():
             orden.estado = OrdenTrabajo.ESTADO_CERRADA
             orden.fecha_terminado = timezone.now()
-            orden.save(
-                update_fields=["estado", "fecha_terminado"]
-            )
+            orden.save(update_fields=["estado", "fecha_terminado"])
 
             radio = orden.radio
 
@@ -824,34 +801,23 @@ def cerrar_orden(request, orden_id):
         )
 
     if orden.radio is not None:
-        return redirect(
-            f"/trazabilidad/?codigo={orden.radio.codigo_interno}"
-        )
+        return redirect(f"/trazabilidad/?codigo={orden.radio.codigo_interno}")
 
     return redirect("trazabilidad")
-
 
 
 @login_required(login_url="login")
 def lista_ordenes(request):
     ahora = timezone.now()
 
-    ordenes = (
-        OrdenTrabajo.objects
-        .select_related("radio")
-        .order_by("-fecha_inicio")
-    )
+    ordenes = OrdenTrabajo.objects.select_related("radio").order_by("-fecha_inicio")
 
     # Indicadores del módulo.
     total_ordenes = ordenes.count()
 
-    ordenes_en_proceso = ordenes.filter(
-        estado=OrdenTrabajo.ESTADO_INICIADA
-    ).count()
+    ordenes_en_proceso = ordenes.filter(estado=OrdenTrabajo.ESTADO_INICIADA).count()
 
-    ordenes_finalizadas = ordenes.filter(
-        estado=OrdenTrabajo.ESTADO_CERRADA
-    ).count()
+    ordenes_finalizadas = ordenes.filter(estado=OrdenTrabajo.ESTADO_CERRADA).count()
 
     ordenes_vencidas = ordenes.filter(
         estado=OrdenTrabajo.ESTADO_INICIADA,
@@ -872,6 +838,7 @@ def lista_ordenes(request):
         contexto,
     )
 
+
 @login_required(login_url="login")
 def mantenimiento(request):
     if request.method == "POST":
@@ -880,21 +847,20 @@ def mantenimiento(request):
         if form.is_valid():
             radio = form.cleaned_data["radio"]
 
-            # No permitir mantenimiento a equipos dados de baja
-            # o que todavía están en poder de terceros.
-            if radio.estado in [
-                Radio.Estado.BAJA,
-                Radio.Estado.EN_TERCEROS,
-                Radio.Estado.MANTENIMIENTO,
-            ]:
-                messages.error(
-                    request,
-                    "No se puede registrar el mantenimiento: "
-                    "el estado actual del equipo no lo permite."
-                )
-                return redirect("mantenimiento")
-
             with transaction.atomic():
+                # Bloquear el radio y comprobar su estado actual.
+                # No se permite mantenimiento a equipos dados de baja,
+                # en poder de terceros o ya en mantenimiento.
+                radio = Radio.objects.select_for_update().get(pk=radio.pk)
+
+                if radio.estado in ESTADOS_SIN_MANTENIMIENTO:
+                    messages.error(
+                        request,
+                        "No se puede registrar el mantenimiento: "
+                        "el estado actual del equipo no lo permite.",
+                    )
+                    return redirect("mantenimiento")
+
                 # Guardar el estado que tenía el radio antes
                 # de entrar en mantenimiento.
                 nuevo_mantenimiento = form.save(commit=False)
@@ -924,26 +890,24 @@ def mantenimiento(request):
                 request,
                 f"El mantenimiento del equipo "
                 f"{radio.codigo_interno} se registró correctamente. "
-                f"El equipo ahora está en mantenimiento."
+                f"El equipo ahora está en mantenimiento.",
             )
             return redirect("mantenimiento")
 
     else:
         form = MantenimientoForm()
 
-    mantenimientos = (
-        Mantenimiento.objects
-        .select_related("radio")
-        .order_by("-fecha_registro")
+    mantenimientos = Mantenimiento.objects.select_related("radio").order_by(
+        "-fecha_registro"
     )
 
-    mantenimientos_activos = mantenimientos.exclude(
-        estado=Mantenimiento.FINALIZADO
-    ).filter(anulado=False).count()
-
-    mantenimientos_vencidos = sum(
-        1 for item in mantenimientos if item.vencido
+    mantenimientos_activos = (
+        mantenimientos.exclude(estado=Mantenimiento.FINALIZADO)
+        .filter(anulado=False)
+        .count()
     )
+
+    mantenimientos_vencidos = sum(1 for item in mantenimientos if item.vencido)
 
     contexto = {
         "form": form,
@@ -960,25 +924,21 @@ def finalizar_mantenimiento(request, mantenimiento_id):
     mantenimiento = get_object_or_404(
         Mantenimiento.objects.select_related("radio"),
         id=mantenimiento_id,
-        anulado=False
+        anulado=False,
     )
 
     if request.method != "POST":
         return redirect("mantenimiento")
 
     if mantenimiento.estado != Mantenimiento.EN_PROCESO:
-        messages.error(
-            request,
-            "Este mantenimiento no se encuentra en proceso."
-        )
+        messages.error(request, "Este mantenimiento no se encuentra en proceso.")
         return redirect("mantenimiento")
 
     trabajo = request.POST.get("trabajo_realizado", "").strip()
 
     if not trabajo:
         messages.error(
-            request,
-            "Debes describir el trabajo realizado antes de finalizar."
+            request, "Debes describir el trabajo realizado antes de finalizar."
         )
         return redirect("mantenimiento")
 
@@ -990,7 +950,7 @@ def finalizar_mantenimiento(request, mantenimiento_id):
             request,
             "No se puede restaurar el estado del equipo porque "
             "no se registró su estado anterior. "
-            "Debes revisarlo antes de finalizar."
+            "Debes revisarlo antes de finalizar.",
         )
         return redirect("mantenimiento")
 
@@ -1032,17 +992,18 @@ def finalizar_mantenimiento(request, mantenimiento_id):
     messages.success(
         request,
         f"El mantenimiento del equipo {radio.codigo_interno} "
-        f"se finalizó correctamente. Se restauró su estado anterior."
+        f"se finalizó correctamente. Se restauró su estado anterior.",
     )
 
     return redirect("mantenimiento")
+
 
 @login_required(login_url="login")
 def anular_mantenimiento(request, mantenimiento_id):
     mantenimiento = get_object_or_404(
         Mantenimiento.objects.select_related("radio"),
         id=mantenimiento_id,
-        anulado=False
+        anulado=False,
     )
 
     if request.method != "POST":
@@ -1050,18 +1011,14 @@ def anular_mantenimiento(request, mantenimiento_id):
 
     if mantenimiento.estado != Mantenimiento.EN_PROCESO:
         messages.error(
-            request,
-            "Solo se pueden anular mantenimientos que estén en proceso."
+            request, "Solo se pueden anular mantenimientos que estén en proceso."
         )
         return redirect("mantenimiento")
 
     motivo = request.POST.get("motivo_anulacion", "").strip()
 
     if not motivo:
-        messages.error(
-            request,
-            "Debes indicar el motivo de la anulación."
-        )
+        messages.error(request, "Debes indicar el motivo de la anulación.")
         return redirect("mantenimiento")
 
     radio = mantenimiento.radio
@@ -1070,7 +1027,7 @@ def anular_mantenimiento(request, mantenimiento_id):
         messages.error(
             request,
             "No se puede anular porque no se registró el estado anterior "
-            "del equipo. Debes revisarlo antes de continuar."
+            "del equipo. Debes revisarlo antes de continuar.",
         )
         return redirect("mantenimiento")
 
@@ -1092,10 +1049,7 @@ def anular_mantenimiento(request, mantenimiento_id):
         MovimientoKardex.objects.create(
             radio=radio,
             tipo=MovimientoKardex.Tipo.MANTENIMIENTO,
-            descripcion=(
-                f"Mantenimiento anulado. "
-                f"Motivo: {motivo}"
-            ),
+            descripcion=(f"Mantenimiento anulado. " f"Motivo: {motivo}"),
             ubicacion=radio.ubicacion,
             responsable=radio.responsable or request.user.username,
             registrado_por=request.user,
@@ -1104,7 +1058,7 @@ def anular_mantenimiento(request, mantenimiento_id):
     messages.success(
         request,
         f"El mantenimiento del equipo {radio.codigo_interno} "
-        f"fue anulado correctamente. Se restauró su estado anterior."
+        f"fue anulado correctamente. Se restauró su estado anterior.",
     )
 
     return redirect("mantenimiento")
@@ -1122,15 +1076,12 @@ def registrar_salida_terceros(request):
             with transaction.atomic():
 
                 # Bloquear el registro mientras se procesa la salida.
-                radio = Radio.objects.select_for_update().get(
-                    pk=radio_seleccionado.pk
-                )
+                radio = Radio.objects.select_for_update().get(pk=radio_seleccionado.pk)
 
                 # Verificar nuevamente la disponibilidad.
                 if radio.estado != Radio.Estado.DISPONIBLE:
                     messages.error(
-                        request,
-                        "Este radio ya no está disponible para entregarlo."
+                        request, "Este radio ya no está disponible para entregarlo."
                     )
                     return redirect("registrar_salida_terceros")
 
@@ -1143,9 +1094,7 @@ def registrar_salida_terceros(request):
 
                 # Actualizar el estado del equipo.
                 radio.estado = Radio.Estado.EN_TERCEROS
-                radio.fecha_devolucion_prevista = (
-                    salida.fecha_devolucion_prevista
-                )
+                radio.fecha_devolucion_prevista = salida.fecha_devolucion_prevista
                 radio.save(
                     update_fields=[
                         "estado",
@@ -1172,7 +1121,7 @@ def registrar_salida_terceros(request):
             messages.success(
                 request,
                 f"La salida del radio {radio.codigo_interno} "
-                "se registró correctamente."
+                "se registró correctamente.",
             )
 
             return redirect("lista_salidas_terceros")
@@ -1188,28 +1137,21 @@ def registrar_salida_terceros(request):
         },
     )
 
+
 @login_required(login_url="login")
 def lista_salidas_terceros(request):
 
     hoy = timezone.localdate()
 
-    salidas = (
-        SalidaTerceros.objects
-        .select_related("radio", "registrado_por")
-        .all()
-    )
+    salidas = SalidaTerceros.objects.select_related("radio", "registrado_por")
 
-    salidas_pendientes = salidas.filter(
-        estado=SalidaTerceros.Estado.PENDIENTE
-    )
+    salidas_pendientes = salidas.filter(estado=SalidaTerceros.Estado.PENDIENTE)
 
-    salidas_vencidas = salidas_pendientes.filter(
-        fecha_devolucion_prevista__lt=hoy
-    )
+    salidas_vencidas = salidas_pendientes.filter(fecha_devolucion_prevista__lt=hoy)
 
     salidas_proximas = salidas_pendientes.filter(
         fecha_devolucion_prevista__gte=hoy,
-        fecha_devolucion_prevista__lte=hoy + timedelta(days=7)
+        fecha_devolucion_prevista__lte=hoy + timedelta(days=7),
     )
 
     contexto = {
@@ -1227,6 +1169,7 @@ def lista_salidas_terceros(request):
         contexto,
     )
 
+
 @login_required(login_url="login")
 def devolver_salida_terceros(request, salida_id):
 
@@ -1241,15 +1184,10 @@ def devolver_salida_terceros(request, salida_id):
         )
 
         if salida.estado != SalidaTerceros.Estado.PENDIENTE:
-            messages.error(
-                request,
-                "Esta salida ya fue devuelta o anulada."
-            )
+            messages.error(request, "Esta salida ya fue devuelta o anulada.")
             return redirect("lista_salidas_terceros")
 
-        radio = Radio.objects.select_for_update().get(
-            pk=salida.radio_id
-        )
+        radio = Radio.objects.select_for_update().get(pk=salida.radio_id)
 
         # Registrar la devolución.
         salida.estado = SalidaTerceros.Estado.DEVUELTO
@@ -1289,11 +1227,11 @@ def devolver_salida_terceros(request, salida_id):
         )
 
     messages.success(
-        request,
-        f"El radio {radio.codigo_interno} fue devuelto correctamente."
+        request, f"El radio {radio.codigo_interno} fue devuelto correctamente."
     )
 
     return redirect("lista_salidas_terceros")
+
 
 def obtener_datos_trazabilidad_exportacion(request):
     busqueda = request.GET.get("buscar", "").strip()
@@ -1305,50 +1243,13 @@ def obtener_datos_trazabilidad_exportacion(request):
         messages.error(request, "Primero debes buscar un radio.")
         return None, None
 
-    radio = Radio.objects.filter(
-        Q(codigo_interno__iexact=busqueda) |
-        Q(numero_serie__iexact=busqueda)
-    ).first()
-
-    if not radio:
-        messages.error(request, "No se encontró el radio solicitado.")
-        return None, None
-
-    movimientos = (
-        radio.movimientos_kardex
-        .select_related("registrado_por")
-        .order_by("-fecha")
+    radio, movimientos, error = _consultar_trazabilidad(
+        busqueda, tipo, fecha_desde, fecha_hasta
     )
 
-    tipos_validos = dict(MovimientoKardex.Tipo.choices)
-
-    if tipo and tipo in tipos_validos:
-        movimientos = movimientos.filter(tipo=tipo)
-
-    if fecha_desde:
-        inicio = parse_date(fecha_desde)
-        if not inicio:
-            messages.error(request, "La fecha inicial no es válida.")
-            return None, None
-        movimientos = movimientos.filter(fecha__date__gte=inicio)
-
-    if fecha_hasta:
-        fin = parse_date(fecha_hasta)
-        if not fin:
-            messages.error(request, "La fecha final no es válida.")
-            return None, None
-        movimientos = movimientos.filter(fecha__date__lte=fin)
-
-    if fecha_desde and fecha_hasta:
-        inicio = parse_date(fecha_desde)
-        fin = parse_date(fecha_hasta)
-
-        if inicio and fin and inicio > fin:
-            messages.error(
-                request,
-                "La fecha inicial no puede ser posterior a la fecha final."
-            )
-            return None, None
+    if error:
+        messages.error(request, error)
+        return None, None
 
     return radio, movimientos
 
@@ -1360,9 +1261,7 @@ def exportar_trazabilidad_csv(request):
     if radio is None:
         return redirect("trazabilidad")
 
-    respuesta = HttpResponse(
-        content_type="text/csv; charset=utf-8-sig"
-    )
+    respuesta = HttpResponse(content_type="text/csv; charset=utf-8-sig")
     respuesta["Content-Disposition"] = (
         f'attachment; filename="trazabilidad_{radio.codigo_interno}.csv"'
     )
@@ -1377,26 +1276,30 @@ def exportar_trazabilidad_csv(request):
     escritor.writerow(["Modelo", radio.modelo])
     escritor.writerow([])
 
-    escritor.writerow([
-        "Fecha y hora",
-        "Evento",
-        "Descripción",
-        "Ubicación",
-        "Responsable",
-        "Condición física",
-        "Registrado por",
-    ])
+    escritor.writerow(
+        [
+            "Fecha y hora",
+            "Evento",
+            "Descripción",
+            "Ubicación",
+            "Responsable",
+            "Condición física",
+            "Registrado por",
+        ]
+    )
 
     for movimiento in movimientos:
-        escritor.writerow([
-            movimiento.fecha.strftime("%d/%m/%Y %H:%M"),
-            movimiento.get_tipo_display(),
-            movimiento.descripcion,
-            movimiento.ubicacion or "—",
-            movimiento.responsable or "—",
-            movimiento.get_condicion_fisica_display() or "—",
-            movimiento.registrado_por or "—",
-        ])
+        escritor.writerow(
+            [
+                movimiento.fecha.strftime("%d/%m/%Y %H:%M"),
+                movimiento.get_tipo_display(),
+                movimiento.descripcion,
+                movimiento.ubicacion or "—",
+                movimiento.responsable or "—",
+                movimiento.get_condicion_fisica_display() or "—",
+                movimiento.registrado_por or "—",
+            ]
+        )
 
     return respuesta
 
@@ -1431,24 +1334,20 @@ def exportar_trazabilidad_excel(request):
 
     hoja.append(encabezados)
 
-    for celda in hoja[7]:
-        celda.font = Font(bold=True, color="FFFFFF")
-        celda.fill = PatternFill(
-            start_color="1F4E78",
-            end_color="1F4E78",
-            fill_type="solid",
-        )
+    _estilizar_encabezado(hoja, 7)
 
     for movimiento in movimientos:
-        hoja.append([
-            movimiento.fecha.strftime("%d/%m/%Y %H:%M"),
-            movimiento.get_tipo_display(),
-            movimiento.descripcion,
-            movimiento.ubicacion or "—",
-            movimiento.responsable or "—",
-            movimiento.get_condicion_fisica_display() or "—",
-            str(movimiento.registrado_por or "—"),
-        ])
+        hoja.append(
+            [
+                movimiento.fecha.strftime("%d/%m/%Y %H:%M"),
+                movimiento.get_tipo_display(),
+                movimiento.descripcion,
+                movimiento.ubicacion or "—",
+                movimiento.responsable or "—",
+                movimiento.get_condicion_fisica_display() or "—",
+                str(movimiento.registrado_por or "—"),
+            ]
+        )
 
     anchos = {
         "A": 20,
@@ -1460,21 +1359,12 @@ def exportar_trazabilidad_excel(request):
         "G": 25,
     }
 
-    for columna, ancho in anchos.items():
-        hoja.column_dimensions[columna].width = ancho
+    _ajustar_columnas(hoja, anchos)
 
     hoja.freeze_panes = "A8"
     hoja.auto_filter.ref = f"A7:G{hoja.max_row}"
 
-    respuesta = HttpResponse(
-        content_type=(
-            "application/vnd.openxmlformats-officedocument."
-            "spreadsheetml.sheet"
-        )
-    )
-    respuesta["Content-Disposition"] = (
-        f'attachment; filename="trazabilidad_{radio.codigo_interno}.xlsx"'
-    )
+    respuesta = _respuesta_excel(f"trazabilidad_{radio.codigo_interno}.xlsx")
 
     libro.save(respuesta)
 

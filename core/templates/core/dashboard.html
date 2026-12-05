@@ -24,7 +24,7 @@
             </a>
 
             <a href="{% url 'registrar_radio' %}" class="btn btn-primary">
-                <i class="bi bi-plus-lg me-2"></i>
+                <i class="bi bi-plus-circle me-2"></i>
                 Registrar equipo
             </a>
 
@@ -37,7 +37,7 @@
         <section class="row g-3" aria-label="Indicadores del inventario">
 
             <!-- Total de activos -->
-            <div class="col-12 col-sm-6 col-xl-3">
+            <div class="col-12 col-sm-6 col-xl">
                 <div class="card border-0 shadow-sm h-100">
                     <div class="card-body">
                         <div class="d-flex justify-content-between align-items-start">
@@ -56,7 +56,7 @@
             </div>
 
             <!-- Disponibles -->
-            <div class="col-12 col-sm-6 col-xl-3">
+            <div class="col-12 col-sm-6 col-xl">
                 <div class="card border-0 shadow-sm h-100">
                     <div class="card-body">
                         <div class="d-flex justify-content-between align-items-start">
@@ -75,7 +75,7 @@
             </div>
 
             <!-- Asignados -->
-            <div class="col-12 col-sm-6 col-xl-3">
+            <div class="col-12 col-sm-6 col-xl">
                 <div class="card border-0 shadow-sm h-100">
                     <div class="card-body">
                         <div class="d-flex justify-content-between align-items-start">
@@ -94,7 +94,7 @@
             </div>
 
             <!-- En mantenimiento -->
-            <div class="col-12 col-sm-6 col-xl-3">
+             <div class="col-12 col-sm-6 col-xl">
                 <div class="card border-0 shadow-sm h-100">
                     <div class="card-body">
                         <div class="d-flex justify-content-between align-items-start">
@@ -112,6 +112,25 @@
                 </div>
             </div>
 
+            <!-- Dados de baja -->
+            <div class="col-12 col-sm-6 col-xl">
+                <div class="card border-0 shadow-sm h-100">
+                    <div class="card-body">
+                        <div class="d-flex justify-content-between align-items-start">
+                            <h2 class="h6 text-secondary">Dados de baja</h2>
+                            <i class="bi bi-x-octagon-fill text-danger fs-3"></i>
+                        </div>
+
+                        <p class="display-6 fw-bold text-danger mb-1">
+                            {{ radios_dados_de_baja }}
+                        </p>
+
+                        <small class="text-secondary">
+                            Equipos fuera de servicio
+                        </small>
+                    </div>
+                </div>
+            </div>
         </section>
             
         <!-- Paneles de estado y alertas -->
@@ -144,52 +163,72 @@
                                             stroke-width="7"
                                         />
 
+
                                         {% if total_radios %}
                                             {% with porcentaje_disponibles=radios_disponibles|floatformat:0 %}
+                                                <!-- Disponibles: verde -->
                                                 <circle
                                                     cx="21" cy="21" r="15.915"
                                                     fill="none"
-                                                    stroke="#18a999"
+                                                    stroke="#006400"
                                                     stroke-width="7"
                                                     pathLength="100"
                                                     stroke-dasharray="{% widthratio radios_disponibles total_radios 100 %} 100"
                                                     stroke-dashoffset="0"
                                                     transform="rotate(-90 21 21)"
                                                 />
+
+                                                <!-- Asignados: azul -->
                                                 <circle
                                                     cx="21" cy="21" r="15.915"
                                                     fill="none"
-                                                    stroke="#f0ad4e"
+                                                    stroke="#4A70E2"
                                                     stroke-width="7"
                                                     pathLength="100"
                                                     stroke-dasharray="{% widthratio radios_asignados total_radios 100 %} 100"
                                                     stroke-dashoffset="-{% widthratio radios_disponibles total_radios 100 %}"
                                                     transform="rotate(-90 21 21)"
                                                 />
+
+                                                <!-- Mantenimiento: Amarillo -->
                                                 <circle
                                                     cx="21" cy="21" r="15.915"
                                                     fill="none"
-                                                    stroke="#e76f6f"
+                                                    stroke="#D4AF37"
                                                     stroke-width="7"
                                                     pathLength="100"
                                                     stroke-dasharray="{% widthratio radios_mantenimiento total_radios 100 %} 100"
                                                     stroke-dashoffset="-{% widthratio radios_disponibles|add:radios_asignados total_radios 100 %}"
                                                     transform="rotate(-90 21 21)"
                                                 />
-                                                
+
+                                                <!-- En terceros: morado -->
                                                 <circle
                                                     cx="21" cy="21" r="15.915"
                                                     fill="none"
-                                                    stroke="#6f42c1"
+                                                    stroke="#7d59c2"
                                                     stroke-width="7"
                                                     pathLength="100"
                                                     stroke-dasharray="{% widthratio radios_en_terceros total_radios 100 %} 100"
+                                                    stroke-dashoffset="-{% widthratio radios_disponibles|add:radios_asignados|add:radios_mantenimiento total_radios 100 %}"
+                                                    transform="rotate(-90 21 21)"
+                                                />
+
+                                                <!-- Dados de baja: rojo -->
+                                                <circle
+                                                    cx="21" cy="21" r="15.915"
+                                                    fill="none"
+                                                    stroke="#dc3545"
+                                                    stroke-width="7"
+                                                    pathLength="100"
+                                                    stroke-dasharray="{% widthratio radios_dados_de_baja total_radios 100 %} 100"
                                                     stroke-dashoffset="-{% widthratio radios_disponibles|add:radios_asignados|add:radios_mantenimiento|add:radios_en_terceros total_radios 100 %}"
                                                     transform="rotate(-90 21 21)"
                                                 />
 
                                             {% endwith %}
                                         {% endif %}
+
                                         </svg>
 
                                     <div class="position-absolute top-50 start-50 translate-middle text-center">

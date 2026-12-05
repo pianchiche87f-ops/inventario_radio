@@ -1,6 +1,5 @@
-
 from django.contrib import admin
-from .models import OrdenTrabajo, Mantenimiento
+from .models import OrdenTrabajo, Mantenimiento, SalidaTerceros
 
 
 @admin.register(OrdenTrabajo)
@@ -71,3 +70,45 @@ class MantenimientoAdmin(admin.ModelAdmin):
         "finalizado_por",
         "anulado_por",
     )
+
+
+@admin.register(SalidaTerceros)
+class SalidaTercerosAdmin(admin.ModelAdmin):
+
+    list_display = (
+        "id",
+        "radio",
+        "tipo_receptor",
+        "receptor",
+        "identificacion",
+        "fecha_salida",
+        "fecha_devolucion_prevista",
+        "fecha_devolucion_real",
+        "estado",
+        "registrado_por",
+        "devuelto_por",
+    )
+
+    list_filter = (
+        "estado",
+        "tipo_receptor",
+        "fecha_salida",
+        "fecha_devolucion_prevista",
+    )
+
+    search_fields = (
+        "radio__codigo_interno",
+        "receptor",
+        "identificacion",
+        "contacto",
+    )
+
+    ordering = ("-fecha_salida",)
+
+    readonly_fields = (
+        "fecha_registro",
+        "registrado_por",
+        "devuelto_por",
+    )
+
+    actions = ["delete_selected"]

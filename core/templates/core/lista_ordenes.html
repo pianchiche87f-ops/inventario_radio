@@ -15,7 +15,7 @@ Organiza, consulta y controla las tareas técnicas de los equipos.
 
 <div class="d-flex flex-wrap gap-2">
     <a href="{% url 'seleccionar_radio_orden' %}" class="btn btn-primary">
-        <i class="bi bi-plus-lg me-2"></i>
+         <i class="bi bi-plus-circle me-2"></i>
         Seleccionar equipo
     </a>
 </div>
@@ -31,7 +31,6 @@ Organiza, consulta y controla las tareas técnicas de los equipos.
             <div class="card-body">
                 <div class="d-flex justify-content-between">
                     <h2 class="h6 text-secondary">Total de órdenes</h2>
-                    <i class="bi bi-clipboard-data text-secondary fs-3"></i>
                 </div>
                 <p class="display-6 fw-bold mb-1">{{ total_ordenes }}</p>
                 <small class="text-secondary">Órdenes registradas</small>
@@ -44,7 +43,6 @@ Organiza, consulta y controla las tareas técnicas de los equipos.
             <div class="card-body">
                 <div class="d-flex justify-content-between">
                     <h2 class="h6 text-secondary">En proceso</h2>
-                    <i class="bi bi-hourglass-split text-primary fs-3"></i>
                 </div>
                 <p class="display-6 fw-bold text-primary mb-1">
                     {{ ordenes_en_proceso }}
@@ -59,7 +57,6 @@ Organiza, consulta y controla las tareas técnicas de los equipos.
             <div class="card-body">
                 <div class="d-flex justify-content-between">
                     <h2 class="h6 text-secondary">Vencidas</h2>
-                    <i class="bi bi-exclamation-triangle-fill text-danger fs-3"></i>
                 </div>
                 <p class="display-6 fw-bold text-danger mb-1">
                     {{ ordenes_vencidas }}
@@ -74,7 +71,6 @@ Organiza, consulta y controla las tareas técnicas de los equipos.
             <div class="card-body">
                 <div class="d-flex justify-content-between">
                     <h2 class="h6 text-secondary">Finalizadas</h2>
-                    <i class="bi bi-check-circle-fill text-success fs-3"></i>
                 </div>
                 <p class="display-6 fw-bold text-success mb-1">
                     {{ ordenes_finalizadas }}
@@ -196,10 +192,7 @@ Organiza, consulta y controla las tareas técnicas de los equipos.
             <p class="text-secondary mb-3">
                 Selecciona un equipo para iniciar una nueva orden de trabajo.
             </p>
-                <a href="{% url 'seleccionar_radio_orden' %}" class="btn btn-primary">
-                    Seleccionar equipo
-                </a>
-        </div>
+       </div>
         {% endif %}
 
     </div>
